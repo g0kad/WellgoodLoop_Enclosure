@@ -1,0 +1,225 @@
+# WellGood Loop amplifier box - parametric build macro (G0KAD)
+# Edit values in the "Params" spreadsheet of WellGoodLoopBox.FCStd, then re-run this macro
+# (File > Open this .FCMacro, then Macro > Execute). It rebuilds Body, Lid and Gasket and
+# re-exports the STLs next to the FCStd file.
+# Model orientation = print orientation for the body: back plate on the bed (Z=0),
+# X = width, Y = up the mast, Z = out from the mast.
+import os, math
+import FreeCAD as App, Part
+from FreeCAD import Vector as V
+
+DOC = "WellGoodLoopBox"
+P = [
+ ("pcb_d", 56.0, "PCB diameter (ESTIMATE from photo - measure)"),
+ ("pcb_t", 1.6, "PCB thickness"),
+ ("lp_spacing", 48.5, "LP1-LP2 M3 hole centres (ESTIMATE - measure)"),
+ ("bnc_tip", 51.0, "Board centre to tip of BNC socket (ESTIMATE - measure)"),
+ ("bnc_axis_h", 7.75, "BNC axis height above PCB top face (ESTIMATE)"),
+ ("bnc_body_h", 16.5, "Tallest part above PCB top face (BNC body, ESTIMATE)"),
+ ("bnc_plug_len", 30.0, "BNC plug on the flying lead, overall length incl. ferrule/boot"),
+ ("bnc_overlap", 11.5, "How far the plug slides over the socket"),
+ ("cable_free", 15.0, "Free cable between plug and inner bottom wall"),
+ ("standoff_h", 8.0, "PCB standoff height above floor"),
+ ("standoff_d", 8.5, "PCB standoff diameter"),
+ ("insert_d", 4.2, "Hole for M3 heat-set insert (use 2.6 to self-tap M3 screws)"),
+ ("insert_depth", 6.5, "Insert hole depth"),
+ ("side_clear", 6.0, "PCB edge to inner side wall"),
+ ("top_clear", 4.0, "PCB edge to inner top wall"),
+ ("cav_depth", 32.0, "Internal depth, floor to rim"),
+ ("wall", 4.0, "Wall thickness"),
+ ("base_t", 5.0, "Back plate / floor thickness"),
+ ("lid_t", 4.5, "Lid thickness"),
+ ("r_in", 3.0, "Internal corner radius"),
+ ("so239_hole", 16.3, "SO239 fixing hole (5/8in-24 thread)"),
+ ("so239_z", 16.0, "SO239 axis height above floor"),
+ ("so239_panel", 3.0, "Wall thickness left at the SO239 (max panel for the socket)"),
+ ("so239_face_d", 28.0, "Internal spot-face diameter for the SO239 nut"),
+ ("gland_hole", 16.4, "Cable gland hole (M16 x 1.5)"),
+ ("drain_d", 2.5, "Drain/vent hole in bottom wall (0 = none)"),
+ ("ubolt_centres", 33.0, "U-bolt leg centres"),
+ ("ubolt_hole", 6.6, "U-bolt slot width (M6)"),
+ ("ubolt_slot", 4.0, "Extra slot length for leg-spacing tolerance"),
+ ("tab_top", 26.0, "Top tab height"),
+ ("tab_bot", 51.0, "Bottom tab height (U-bolt sits below the gland)"),
+ ("tab_edge", 13.0, "U-bolt centre to end of tab"),
+ ("boss_d", 9.5, "Lid screw boss diameter"),
+ ("boss_out", 3.0, "Boss centre outside the side wall face"),
+ ("boss_mid_y", -28.0, "Y of the middle pair of lid bosses"),
+ ("lid_hole", 3.4, "Lid screw clearance hole (M3)"),
+ ("lid_over", 1.0, "Lid overhang beyond the body"),
+ ("tongue_w", 1.2, "Sealing tongue width on the rim"),
+ ("groove_w", 3.0, "Gasket groove width in the lid"),
+ ("groove_d", 2.4, "Gasket groove depth in the lid"),
+ ("gasket_w", 2.6, "TPU gasket width"),
+ ("gasket_t", 1.6, "TPU gasket thickness"),
+ ("squeeze", 0.4, "Gasket compression when the lid is screwed down"),
+]
+
+doc = App.listDocuments().get(DOC) or App.newDocument(DOC)
+sh = doc.getObject("Params")
+if sh is None:
+    sh = doc.addObject("Spreadsheet::Sheet", "Params")
+    sh.set("A1", "Parameter"); sh.set("B1", "Value (mm)"); sh.set("C1", "Description")
+    doc.recompute()
+p = {}
+for i, (alias, val, desc) in enumerate(P):
+    row = i + 2
+    try:
+        v = sh.get(alias)
+        p[alias] = float(getattr(v, "Value", v))
+    except Exception:
+        sh.set("A%d" % row, alias); sh.set("B%d" % row, str(val)); sh.set("C%d" % row, desc)
+        sh.setAlias("B%d" % row, alias)
+        p[alias] = float(val)
+doc.recompute()
+g = lambda k: p[k]
+
+def rbox(x0, x1, y0, y1, z0, z1, r=0.0):
+    b = Part.makeBox(x1 - x0, y1 - y0, z1 - z0, V(x0, y0, z0))
+    if r > 0.01:
+        es = [e for e in b.Edges if abs(e.Vertexes[0].Point.z - e.Vertexes[1].Point.z) > 0.9 * (z1 - z0)]
+        b = b.makeFillet(r, es)
+    return b
+def cylz(d, x, y, z0, z1): return Part.makeCylinder(d / 2.0, z1 - z0, V(x, y, z0), V(0, 0, 1))
+def cylx(d, x0, x1, y, z): return Part.makeCylinder(d / 2.0, x1 - x0, V(x0, y, z), V(1, 0, 0))
+def cyly(d, x, y0, y1, z): return Part.makeCylinder(d / 2.0, y1 - y0, V(x, y0, z), V(0, 1, 0))
+def ring(hw_, y0, y1, r, half, z0, z1):
+    o = rbox(-hw_ - half, hw_ + half, y0 - half, y1 + half, z0, z1, r + half)
+    i = rbox(-hw_ + half, hw_ - half, y0 + half, y1 - half, z0 - 1, z1 + 1, max(r - half, 0.0))
+    return o.cut(i)
+
+# ---- derived geometry
+R = g("pcb_d") / 2.0
+hw = R + g("side_clear")                       # cavity half width
+ymax = R + g("top_clear")                      # cavity top
+ymin = -math.ceil(g("bnc_tip") - g("bnc_overlap") + g("bnc_plug_len") + g("cable_free"))
+zf = g("base_t"); zr = zf + g("cav_depth")     # floor and rim heights
+wall = g("wall"); ohw = hw + wall; oy0 = ymin - wall; oy1 = ymax + wall
+r_out = g("r_in") + wall
+bx = ohw + g("boss_out")
+boss_ys = [ymax - 3.0, g("boss_mid_y"), ymin + 3.0]
+clw = hw + wall / 2.0; cy0 = ymin - wall / 2.0; cy1 = ymax + wall / 2.0; cr = g("r_in") + wall / 2.0
+tongue_h = g("groove_d") - g("gasket_t") + g("squeeze")
+z_pcb = zf + g("standoff_h")                   # underside of PCB
+z_bnc = z_pcb + g("pcb_t") + g("bnc_axis_h")   # BNC / gland axis
+z_so = zf + g("so239_z")
+lpx = g("lp_spacing") / 2.0
+ub_y = [oy1 + g("tab_top") - g("tab_edge"), oy0 - g("tab_bot") + g("tab_edge")]
+
+# ---- body
+body = rbox(-ohw, ohw, oy0 - g("tab_bot"), oy1 + g("tab_top"), 0, zf, 6.0)
+body = body.fuse(rbox(-ohw, ohw, oy0, oy1, 0, zr, r_out))
+for s in (-1, 1):
+    for y in boss_ys:
+        body = body.fuse(cylz(g("boss_d"), s * bx, y, 0, zr))
+body = body.cut(rbox(-hw, hw, ymin, ymax, zf, zr + 1, g("r_in")))
+for s in (-1, 1):
+    body = body.fuse(cylz(g("standoff_d"), s * lpx, 0, zf, z_pcb))
+body = body.fuse(Part.makeBox(8, 5, g("standoff_h") - 0.3, V(-4, -(R + 1.5), zf)))   # rest under the BNC end
+body = body.fuse(ring(clw, cy0, cy1, cr, g("tongue_w") / 2.0, zr, zr + tongue_h))
+cuts = []
+for s in (-1, 1):
+    cuts.append(cylz(g("insert_d"), s * lpx, 0, z_pcb - g("insert_depth"), z_pcb + 1))
+    for y in boss_ys:
+        cuts.append(cylz(g("insert_d"), s * bx, y, zr - g("insert_depth"), zr + 1))
+    for y in ub_y:
+        x = s * g("ubolt_centres") / 2.0; L = g("ubolt_slot"); w = g("ubolt_hole")
+        cuts.append(Part.makeBox(L, w, zf + 2, V(x - L / 2, y - w / 2, -1)))
+        cuts.append(cylz(w, x - L / 2, y, -1, zf + 1)); cuts.append(cylz(w, x + L / 2, y, -1, zf + 1))
+face = wall - g("so239_panel")
+cuts.append(cylx(g("so239_hole"), hw - 1, ohw + 1, 0, z_so))
+cuts.append(cylx(g("so239_hole"), -ohw - 1, -hw + 1, 0, z_so))
+if face > 0.05:
+    cuts.append(cylx(g("so239_face_d"), hw - 1, hw + face, 0, z_so))
+    cuts.append(cylx(g("so239_face_d"), -hw - face, -hw + 1, 0, z_so))
+cuts.append(cyly(g("gland_hole"), 0, oy0 - 1, ymin + 1, z_bnc))
+if g("drain_d") > 0.1:
+    cuts.append(cyly(g("drain_d"), hw - 10, oy0 - 1, ymin + 1, zf + 7))
+for c in cuts:
+    body = body.cut(c)
+body = body.removeSplitter()
+
+# ---- lid (shown in place on the box)
+ov = g("lid_over")
+lid = rbox(-ohw - ov, ohw + ov, oy0 - ov, oy1 + ov, zr, zr + g("lid_t"), r_out + ov)
+for s in (-1, 1):
+    for y in boss_ys:
+        lid = lid.fuse(cylz(g("boss_d") + 2 * ov, s * bx, y, zr, zr + g("lid_t")))
+lid = lid.cut(ring(clw, cy0, cy1, cr, g("groove_w") / 2.0, zr - 1, zr + g("groove_d")))
+for s in (-1, 1):
+    for y in boss_ys:
+        lid = lid.cut(cylz(g("lid_hole"), s * bx, y, zr - 1, zr + g("lid_t") + 1))
+lid = lid.removeSplitter()
+
+# ---- gasket (shown in place, at the top of the lid groove)
+gz1 = zr + g("groove_d"); gz0 = gz1 - g("gasket_t")
+gasket = ring(clw, cy0, cy1, cr, g("gasket_w") / 2.0, gz0, gz1)
+
+# ---- reference parts (not printed)
+pcb = cylz(g("pcb_d"), 0, 0, z_pcb, z_pcb + g("pcb_t"))
+for s in (-1, 1):
+    pcb = pcb.cut(cylz(3.2, s * lpx, 0, z_pcb - 1, z_pcb + g("pcb_t") + 1))
+zt = z_pcb + g("pcb_t")
+bnc = Part.makeBox(14.5, 15.0, g("bnc_body_h"), V(-7.25, -(R + 1.0), zt))
+bnc = bnc.fuse(cyly(12.7, 0, -(R + 10.5), -(R + 1.0), z_bnc))
+bnc = bnc.fuse(cyly(9.7, 0, -g("bnc_tip"), -(R + 10.5), z_bnc))
+y_pf = -(g("bnc_tip") - g("bnc_overlap")); y_pr = y_pf - g("bnc_plug_len")
+plug = cyly(14.5, 0, y_pr + 14, y_pf, z_bnc).fuse(cyly(8.0, 0, y_pr, y_pr + 14, z_bnc))
+plug = plug.fuse(cyly(5.0, 0, oy0 - 60, y_pr, z_bnc))
+gland = cyly(24.0, 0, oy0 - 27, oy0, z_bnc).fuse(cyly(24.0, 0, ymin, ymin + 5, z_bnc)).cut(cyly(8.0, 0, oy0 - 30, ymin + 8, z_bnc))
+so = None
+for s in (-1, 1):
+    a = hw + face
+    parts = [cylx(15.9, min(s * (a - 9), s * (ohw + 14)), max(s * (a - 9), s * (ohw + 14)), 0, z_so),
+             cylx(24.0, min(s * ohw, s * (ohw + 3)), max(s * ohw, s * (ohw + 3)), 0, z_so),
+             cylx(25.4, min(s * (a - 4), s * a), max(s * (a - 4), s * a), 0, z_so)]
+    for q in parts:
+        so = q if so is None else so.fuse(q)
+
+def put(name, shape, color, transp=0, grp=None):
+    o = doc.getObject(name) or doc.addObject("Part::Feature", name)
+    o.Shape = shape
+    try:
+        o.ViewObject.ShapeColor = color; o.ViewObject.Transparency = transp
+    except Exception:
+        pass
+    if grp is not None and o not in grp.Group:
+        grp.addObject(o)
+    return o
+
+put("Body", body, (0.75, 0.75, 0.78))
+put("Lid", lid, (0.55, 0.60, 0.70), 60)
+put("Gasket_TPU", gasket, (0.95, 0.45, 0.10))
+grp = doc.getObject("Reference_not_printed") or doc.addObject("App::DocumentObjectGroup", "Reference_not_printed")
+put("Ref_PCB", pcb, (0.10, 0.50, 0.20), 0, grp)
+put("Ref_BNC_socket", bnc, (0.95, 0.95, 0.95), 0, grp)
+put("Ref_BNC_plug_and_cable", plug, (0.20, 0.20, 0.20), 0, grp)
+put("Ref_M16_gland", gland, (0.30, 0.30, 0.30), 0, grp)
+put("Ref_SO239", so, (0.85, 0.80, 0.55), 0, grp)
+doc.recompute()
+
+# ---- report
+def bb(s): b = s.BoundBox; return "%.1f x %.1f x %.1f" % (b.XLength, b.YLength, b.ZLength)
+print("Body   valid=%s  size %s  vol %.1f cm3" % (body.isValid(), bb(body), body.Volume / 1000))
+print("Lid    valid=%s  size %s  vol %.1f cm3" % (lid.isValid(), bb(lid), lid.Volume / 1000))
+print("Gasket valid=%s  size %s  vol %.2f cm3" % (gasket.isValid(), bb(gasket), gasket.Volume / 1000))
+print("Cavity %.1f x %.1f x %.1f  (Y %.1f..%.1f)" % (2 * hw, ymax - ymin, g("cav_depth"), ymin, ymax))
+print("Axis heights above back face: BNC/gland %.2f, SO239 %.2f; rim %.1f" % (z_bnc, z_so, zr))
+print("Interference body/lid %.3f, body/PCB %.3f, body/BNC %.3f, body/plug %.3f, lid/BNC %.3f, body/SO239 %.3f, body/gland %.3f mm3" % (
+    body.common(lid).Volume, body.common(pcb).Volume, body.common(bnc).Volume, body.common(plug).Volume,
+    lid.common(bnc).Volume, body.common(so).Volume, body.common(gland).Volume))
+print("Gasket squeeze overlap with tongue: %.2f mm3 (expected >0)" % body.common(gasket).Volume)
+
+# ---- export (print orientation) next to the FCStd
+if doc.FileName:
+    import MeshPart
+    out = os.path.dirname(doc.FileName)
+    lid_p = lid.copy(); lid_p.rotate(V(0, 0, 0), V(1, 0, 0), 180); lid_p.translate(V(0, 0, -lid_p.BoundBox.ZMin))
+    gas_p = gasket.copy(); gas_p.translate(V(0, 0, -gas_p.BoundBox.ZMin))
+    for name, s in (("WGL_Box_Body_ASA", body), ("WGL_Box_Lid_ASA", lid_p), ("WGL_Box_Gasket_TPU", gas_p)):
+        m = MeshPart.meshFromShape(Shape=s, LinearDeflection=0.03, AngularDeflection=0.2, Relative=False)
+        m.write(os.path.join(out, name + ".stl"))
+        print("exported", name + ".stl", m.CountFacets, "facets")
+    doc.save()
+else:
+    print("Document not saved yet - save it, then re-run to export STLs")
