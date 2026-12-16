@@ -30,6 +30,6 @@ Board dimensions are **estimates scaled from photos** of the V3.0 board. Check t
 
 1. Open `WellGoodLoopBox.FCStd` in FreeCAD (tested on 1.1).
 2. Edit values in the `Params` spreadsheet.
-3. Run `build_wgl_box.FCMacro` (Macro > Macros…). It rebuilds the parts, saves the document and writes the STLs next to it.
+3. Run `build_wgl_box.FCMacro` (Macro > Macros…). It rebuilds the parts, saves the document and writes the STLs into `stl/`.
 
 Overall size is about 91.5 × 202 × 38 mm with the U-bolt tabs; internal cavity 68 × 117 × 32 mm.

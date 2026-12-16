@@ -1,7 +1,7 @@
 # WellGood Loop amplifier box - parametric build macro (G0KAD)
 # Edit values in the "Params" spreadsheet of WellGoodLoopBox.FCStd, then re-run this macro
 # (File > Open this .FCMacro, then Macro > Execute). It rebuilds Body, Lid and Gasket and
-# re-exports the STLs next to the FCStd file.
+# re-exports the STLs into an stl/ folder next to the FCStd file.
 # Model orientation = print orientation for the body: back plate on the bed (Z=0),
 # X = width, Y = up the mast, Z = out from the mast.
 import os, math
@@ -210,16 +210,17 @@ print("Interference body/lid %.3f, body/PCB %.3f, body/BNC %.3f, body/plug %.3f,
     lid.common(bnc).Volume, body.common(so).Volume, body.common(gland).Volume))
 print("Gasket squeeze overlap with tongue: %.2f mm3 (expected >0)" % body.common(gasket).Volume)
 
-# ---- export (print orientation) next to the FCStd
+# ---- export (print orientation) to stl/ next to the FCStd
 if doc.FileName:
     import MeshPart
-    out = os.path.dirname(doc.FileName)
+    out = os.path.join(os.path.dirname(doc.FileName), "stl")
+    os.makedirs(out, exist_ok=True)
     lid_p = lid.copy(); lid_p.rotate(V(0, 0, 0), V(1, 0, 0), 180); lid_p.translate(V(0, 0, -lid_p.BoundBox.ZMin))
     gas_p = gasket.copy(); gas_p.translate(V(0, 0, -gas_p.BoundBox.ZMin))
     for name, s in (("WGL_Box_Body_ASA", body), ("WGL_Box_Lid_ASA", lid_p), ("WGL_Box_Gasket_TPU", gas_p)):
         m = MeshPart.meshFromShape(Shape=s, LinearDeflection=0.03, AngularDeflection=0.2, Relative=False)
         m.write(os.path.join(out, name + ".stl"))
-        print("exported", name + ".stl", m.CountFacets, "facets")
+        print("exported", "stl/" + name + ".stl", m.CountFacets, "facets")
     doc.save()
 else:
     print("Document not saved yet - save it, then re-run to export STLs")
